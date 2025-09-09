@@ -28,8 +28,30 @@ class EnemyType(Enum):
     Spiny_Egg = 0x12
     Fly_Cheep_Cheep = 0x14
     Bowser_Flame2 = 0x15
-
     Generic_Enemy = 0xFF
+
+
+
+
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+   
+    
+   
+    
+    
+    
 
     @classmethod
     def has_value(cls, value: int) -> bool:
@@ -98,9 +120,9 @@ class ColorMap(Enum):
     Coin_Block2 = (219, 202, 18)  # Gold
     Breakable_Block = (79, 70, 25)  # Brownish
 
-    Generic_Enemy = (255, 0, 20)  # Red
-    Generic_Static_Tile = (128, 43, 0) 
-    Generic_Dynamic_Tile = (79, 70, 25)
+    Generic_Enemy = (255, 0, 20 , 255)  # Red
+    Generic_Static_Tile = (128, 43, 0, 20) 
+    Generic_Dynamic_Tile = (79, 70, 25, 150)
 
 Shape = namedtuple('Shape', ['width', 'height'])
 Point = namedtuple('Point', ['x', 'y'])
@@ -190,7 +212,7 @@ class SMB(object):
                 enemy_id = ram[cls.RAMLocations.Enemy_Type.value + enemy_num]
                 # Create enemy-
                 e = Enemy(0x6, location, tile_location)
-
+                
                 enemies.append(e)
 
         return enemies
@@ -281,7 +303,8 @@ class SMB(object):
                         ey = enemy.location.y + 8
                         # Since we can only discriminate within 8 pixels, if it falls within this bound, count it as there
                         if abs(x_pos - ex) <=8 and abs(y_pos - ey) <=8:
-                            tiles[loc] = EnemyType.Generic_Enemy
+
+                            tiles[loc] = enemy.type
                 # Next col
                 col += 1
             # Move to next row

@@ -81,7 +81,7 @@ class NeuralNetworkViz(QtWidgets.QWidget):
                     painter.setBrush(QtGui.QBrush(QtGui.QColor.fromHslF(125/239, saturation, 120/240)))
                 # Output layer
                 elif layer == len(layer_nodes) - 1:
-                    text = ('U', 'D', 'L', 'R', 'A', 'B')[node]
+                    text = ('Up', 'Down', 'Left', 'Right', 'A', 'B')[node]
                     painter.drawText(h_offset + node * (self.neuron_radius*2 + horizontal_space), v_offset + 2*self.neuron_radius + 2*self.neuron_radius, text)
                     if node in active_outputs:
                         painter.setBrush(QtGui.QBrush(Qt.green))

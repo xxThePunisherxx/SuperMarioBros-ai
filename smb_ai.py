@@ -12,6 +12,7 @@ import math
 import numpy as np
 import argparse
 import os
+# import cv2
 
 from utils import SMB, EnemyType, StaticTileType, ColorMap, DynamicTileType
 from config import Config
@@ -60,7 +61,7 @@ class Visualizer(QtWidgets.QWidget):
         color = QColor(255, 0, 217)
         painter.setPen(QPen(color, 3.0, Qt.SolidLine))
         painter.setBrush(QBrush(Qt.NoBrush))
-
+        # draw a rectangle around the region of interest. height and width  is defined in the config file
         start_row, viz_width, viz_height = self.config.NeuralNetwork.input_dims
         painter.drawRect(x*self.tile_width + 5 + self.x_offset, start_row*self.tile_height + 5, viz_width*self.tile_width, viz_height*self.tile_height)
 
@@ -80,6 +81,7 @@ class Visualizer(QtWidgets.QWidget):
 
                 if isinstance(tile, (StaticTileType, DynamicTileType, EnemyType)):
                     rgb = ColorMap[tile.name].value
+                    
                     color = QColor(*rgb)
                     painter.setBrush(QBrush(color))
                 else:
@@ -558,7 +560,10 @@ class MainWindow(QtWidgets.QMainWindow):
             fname = self.config.Statistics.save_population_stats
             save_stats(self.population, fname)
 
-        self.population.individuals = elitism_selection(self.population, self.config.Selection.num_parents)
+        # self.population.individuals = tournament_selection(self.population, self.config.Selection.num_parents , tournament_size = 10)
+        # TODO: i dont know what i am doing here
+        # self.population.individuals = elitism_selection(self.population, self.config.Selection.num_parents)
+        self.population.individuals = roulette_wheel_selection(self.population, self.config.Selection.num_parents)
 
         random.shuffle(self.population.individuals)
         next_pop = []
