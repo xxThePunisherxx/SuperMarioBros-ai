@@ -1,3 +1,4 @@
+
 import retro
 from PyQt5 import QtGui, QtWidgets
 from PyQt5.QtGui import QPainter, QBrush, QPen, QPolygonF, QColor, QImage, QPixmap
@@ -12,6 +13,7 @@ import math
 import numpy as np
 import argparse
 import os
+import time
 # import cv2
 
 from utils import SMB, EnemyType, StaticTileType, ColorMap, DynamicTileType
@@ -25,8 +27,11 @@ from genetic_algorithm.selection import elitism_selection, tournament_selection,
 from genetic_algorithm.crossover import simulated_binary_crossover as SBX
 from genetic_algorithm.mutation import gaussian_mutation
 
+
 normal_font = QtGui.QFont('Times', 11, QtGui.QFont.Normal)
 font_bold = QtGui.QFont('Times', 11, QtGui.QFont.Bold)
+
+
 
 
 def draw_border(painter: QPainter, size: Tuple[float, float]) -> None:
@@ -175,7 +180,7 @@ class InformationWidget(QtWidgets.QWidget):
         info_vbox.setContentsMargins(0, 0, 0, 0)
         ga_vbox = QVBoxLayout()
         ga_vbox.setContentsMargins(0, 0, 0, 0)
-
+        
         # Current Generation
         generation_label = QLabel()
         generation_label.setFont(font_bold)
@@ -235,6 +240,21 @@ class InformationWidget(QtWidgets.QWidget):
         hbox_max_distance.addWidget(max_distance_label, 1)
         hbox_max_distance.addWidget(self.max_distance, 1)
         info_vbox.addLayout(hbox_max_distance)
+
+        # Generation Time
+        gen_time_label = QLabel()
+        gen_time_label.setFont(font_bold)
+        gen_time_label.setText('Gen Time:')
+        gen_time_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.generation_time = QLabel()
+        self.generation_time.setFont(normal_font)
+        self.generation_time.setText('0.00s')
+        self.generation_time.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        hbox_gen_time = QHBoxLayout()
+        hbox_gen_time.setContentsMargins(5, 0, 0, 0)
+        hbox_gen_time.addWidget(gen_time_label, 1)
+        hbox_gen_time.addWidget(self.generation_time, 1)
+        info_vbox.addLayout(hbox_gen_time)
 
         # Num inputs
         num_inputs_label = QLabel()
@@ -349,6 +369,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.width = 1100
         self.height = 700
 
+        # TODO: time addition
+        self._gen_start_time = time.perf_counter()
+
+
+
+        # TODO: adding stagnation penalty
+        # ? here we are adding penalty if the max fitness has not improved in "stagnation threshold" generaions
+        self.stagnation_threshold = 10
+        self.stagnation_flag = False
+        self.fitness_history = []
+        self.stagnation_counter = 0
+
         self.title = 'Super Mario Bros AI'
         self.current_generation = 0
         # This is the generation that is actual 0. If you load individuals then you might end up starting at gen 12, in which case
@@ -441,6 +473,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._current_individual = 0
         self.population = Population(individuals)
 
+        
+        
+         
+
         self.mario = self.population.individuals[self._current_individual]
         
         self.max_distance = 0  # Track farthest traveled in level
@@ -530,171 +566,10 @@ class MainWindow(QtWidgets.QMainWindow):
         }
         if k in m:
             self.keys[m[k]] = 0
+    
 
-        
-    def next_generation(self) -> None:
-        self._increment_generation()
-        self._current_individual = 0
-
-        if not args.no_display:
-            self.info_window.current_individual.setText('{}/{}'.format(self._current_individual + 1, self._next_gen_size))
-
-        # Calculate fitness
-        # print(', '.join(['{:.2f}'.format(i.fitness) for i in self.population.individuals]))
-
-        if args.debug:
-            print(f'----Current Gen: {self.current_generation}, True Zero: {self._true_zero_gen}')
-            fittest = self.population.fittest_individual
-            print(f'Best fitness of gen: {fittest.fitness}, Max dist of gen: {fittest.farthest_x}')
-            num_wins = sum(individual.did_win for individual in self.population.individuals)
-            pop_size = len(self.population.individuals)
-            print(f'Wins: {num_wins}/{pop_size} (~{(float(num_wins)/pop_size*100):.2f}%)')
-
-        if self.config.Statistics.save_best_individual_from_generation:
-            folder = self.config.Statistics.save_best_individual_from_generation
-            best_ind_name = 'best_ind_gen{}'.format(self.current_generation - 1)
-            best_ind = self.population.fittest_individual
-            save_mario(folder, best_ind_name, best_ind)
-
-        if self.config.Statistics.save_population_stats:
-            fname = self.config.Statistics.save_population_stats
-            save_stats(self.population, fname)
-
-        # self.population.individuals = tournament_selection(self.population, self.config.Selection.num_parents , tournament_size = 10)
-        # TODO: i dont know what i am doing here
-        # self.population.individuals = elitism_selection(self.population, self.config.Selection.num_parents)
-        self.population.individuals = roulette_wheel_selection(self.population, self.config.Selection.num_parents)
-
-        random.shuffle(self.population.individuals)
-        next_pop = []
-
-        # Parents + offspring
-        if self.config.Selection.selection_type == 'plus':
-            # Decrement lifespan
-            for individual in self.population.individuals:
-                individual.lifespan -= 1
-
-            for individual in self.population.individuals:
-                config = individual.config
-                chromosome = individual.network.params
-                hidden_layer_architecture = individual.hidden_layer_architecture
-                hidden_activation = individual.hidden_activation
-                output_activation = individual.output_activation
-                lifespan = individual.lifespan
-                name = individual.name
-
-                # If the indivdual would be alve, add it to the next pop
-                if lifespan > 0:
-                    m = Mario(config, chromosome, hidden_layer_architecture, hidden_activation, output_activation, lifespan)
-                    # Set debug if needed
-                    if args.debug:
-                        m.name = f'{name}_life{lifespan}'
-                        m.debug = True
-                    next_pop.append(m)
-
-        num_loaded = 0
-
-        while len(next_pop) < self._next_gen_size:
-            selection = self.config.Crossover.crossover_selection
-            if selection == 'tournament':
-                p1, p2 = tournament_selection(self.population, 2, self.config.Crossover.tournament_size)
-            elif selection == 'roulette':
-                p1, p2 = roulette_wheel_selection(self.population, 2)
-            else:
-                raise Exception('crossover_selection "{}" is not supported'.format(selection))
-
-            L = len(p1.network.layer_nodes)
-            c1_params = {}
-            c2_params = {}
-
-            # Each W_l and b_l are treated as their own chromosome.
-            # Because of this I need to perform crossover/mutation on each chromosome between parents
-            for l in range(1, L):
-                p1_W_l = p1.network.params['W' + str(l)]
-                p2_W_l = p2.network.params['W' + str(l)]  
-                p1_b_l = p1.network.params['b' + str(l)]
-                p2_b_l = p2.network.params['b' + str(l)]
-
-                # Crossover
-                # @NOTE: I am choosing to perform the same type of crossover on the weights and the bias.
-                c1_W_l, c2_W_l, c1_b_l, c2_b_l = self._crossover(p1_W_l, p2_W_l, p1_b_l, p2_b_l)
-
-                # Mutation
-                # @NOTE: I am choosing to perform the same type of mutation on the weights and the bias.
-                self._mutation(c1_W_l, c2_W_l, c1_b_l, c2_b_l)
-
-                # Assign children from crossover/mutation
-                c1_params['W' + str(l)] = c1_W_l
-                c2_params['W' + str(l)] = c2_W_l
-                c1_params['b' + str(l)] = c1_b_l
-                c2_params['b' + str(l)] = c2_b_l
-
-                #  Clip to [-1, 1]
-                np.clip(c1_params['W' + str(l)], -1, 1, out=c1_params['W' + str(l)])
-                np.clip(c2_params['W' + str(l)], -1, 1, out=c2_params['W' + str(l)])
-                np.clip(c1_params['b' + str(l)], -1, 1, out=c1_params['b' + str(l)])
-                np.clip(c2_params['b' + str(l)], -1, 1, out=c2_params['b' + str(l)])
-
-
-            c1 = Mario(self.config, c1_params, p1.hidden_layer_architecture, p1.hidden_activation, p1.output_activation, p1.lifespan)
-            c2 = Mario(self.config, c2_params, p2.hidden_layer_architecture, p2.hidden_activation, p2.output_activation, p2.lifespan)
-
-            # Set debug if needed
-            if args.debug:
-                c1_name = f'm{num_loaded}_new'
-                c1.name = c1_name
-                c1.debug = True
-                num_loaded += 1
-
-                c2_name = f'm{num_loaded}_new'
-                c2.name = c2_name
-                c2.debug = True
-                num_loaded += 1
-
-            next_pop.extend([c1, c2])
-
-        # Set next generation
-        random.shuffle(next_pop)
-        self.population.individuals = next_pop
-
-    def _crossover(self, parent1_weights: np.ndarray, parent2_weights: np.ndarray,
-                   parent1_bias: np.ndarray, parent2_bias: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        eta = self.config.Crossover.sbx_eta
-
-        # SBX weights and bias
-        child1_weights, child2_weights = SBX(parent1_weights, parent2_weights, eta)
-        child1_bias, child2_bias =  SBX(parent1_bias, parent2_bias, eta)
-
-        return child1_weights, child2_weights, child1_bias, child2_bias
-
-    def _mutation(self, child1_weights: np.ndarray, child2_weights: np.ndarray,
-                  child1_bias: np.ndarray, child2_bias: np.ndarray) -> None:
-        mutation_rate = self.config.Mutation.mutation_rate
-        scale = self.config.Mutation.gaussian_mutation_scale
-
-        if self.config.Mutation.mutation_rate_type == 'dynamic':
-            mutation_rate = mutation_rate / math.sqrt(self.current_generation + 1)
-        
-        # Mutate weights
-        gaussian_mutation(child1_weights, mutation_rate, scale=scale)
-        gaussian_mutation(child2_weights, mutation_rate, scale=scale)
-
-        # Mutate bias
-        gaussian_mutation(child1_bias, mutation_rate, scale=scale)
-        gaussian_mutation(child2_bias, mutation_rate, scale=scale)
-
-    def _increment_generation(self) -> None:
-        self.current_generation += 1
-        if not args.no_display:
-            txt = "<font color='red'>" + str(self.current_generation + 1) + '</font>'
-            self.info_window.generation.setText(txt)
-
-
+    
     def _update(self) -> None:
-        """
-        This is the main update method which is called based on the FPS timer.
-        Genetic Algorithm updates, window updates, etc. are performed here.
-        """
         ret = self.env.step(self.mario.buttons_to_press)
 
         if not args.no_display:
@@ -703,30 +578,23 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.game_window._should_update = True
                 self.info_window.show()
                 self.viz_window.ram = self.env.get_ram()
+                self.viz_window.tiles = SMB.get_tiles(self.viz_window.ram)
+                self.viz_window.enemies = SMB.get_enemy_locations(self.viz_window.ram)
+                self.viz_window._should_update = True
             else:
                 self.game_window._should_update = False
                 self.info_window.hide()
+                self.viz_window._should_update = False
             self.game_window._update()
+            self.viz_window._update()
 
         ram = self.env.get_ram()
-        tiles = SMB.get_tiles(ram)  # Grab tiles on the screen
+        tiles = SMB.get_tiles(ram)
         enemies = SMB.get_enemy_locations(ram)
 
-        # self.mario.set_input_as_array(ram, tiles)
         self.mario.update(ram, tiles, self.keys, self.ouput_to_keys_map)
-        
-        if not args.no_display:
-            if self._should_display:
-                self.viz_window.ram = ram
-                self.viz_window.tiles = tiles
-                self.viz_window.enemies = enemies
-                self.viz_window._should_update = True
-            else:
-                self.viz_window._should_update = False
-            self.viz_window._update()
-    
+
         if self.mario.is_alive:
-            # New farthest distance?
             if self.mario.farthest_x > self.max_distance:
                 if args.debug:
                     print('New farthest distance:', self.mario.farthest_x)
@@ -742,24 +610,20 @@ class MainWindow(QtWidgets.QMainWindow):
                 max_fitness = '{:.2f}'.format(self.max_fitness)
                 if not args.no_display:
                     self.info_window.best_fitness.setText(max_fitness)
+            
             # Next individual
             self._current_individual += 1
 
-            # Are we replaying from a file?
             if args.replay_file:
                 if not args.no_display:
-                    # Set the generation to be whatever best individual is being ran (+1)
-                    # Check to see if there is a next individual, otherwise exit
                     if self._current_individual >= len(args.replay_inds):
                         if args.debug:
                             print(f'Finished replaying {len(args.replay_inds)} best individuals')
                         sys.exit()
-
                     txt = f"<font color='red'>{args.replay_inds[self._current_individual] + 1}</font>"
                     self.info_window.generation.setText(txt)
             else:
-                # Is it the next generation?
-                if (self.current_generation > self._true_zero_gen and self._current_individual == self._next_gen_size) or\
+                if (self.current_generation > self._true_zero_gen and self._current_individual == self._next_gen_size) or \
                     (self.current_generation == self._true_zero_gen and self._current_individual == self.config.Selection.num_parents):
                     self.next_generation()
                 else:
@@ -776,9 +640,352 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.game_window.screen = self.env.reset()
             
             self.mario = self.population.individuals[self._current_individual]
+            # Reset action counts for new individual
+            self.mario.action_counts = {i: 0 for i in range(6)}
+            self.mario.total_actions = 0
 
             if not args.no_display:
                 self.viz.mario = self.mario
+
+
+
+
+    def next_generation(self) -> None:
+        end_time = time.perf_counter()
+        elapsed_time = end_time - self._gen_start_time
+        if not args.no_display:
+            self.info_window.generation_time.setText(f'{elapsed_time:.2f}s')
+
+        self._gen_start_time = time.perf_counter()
+        self._increment_generation()
+        self._current_individual = 0
+
+        if not args.no_display:
+            self.info_window.current_individual.setText('{}/{}'.format(self._current_individual + 1, self._next_gen_size))
+
+        if args.debug:
+            print("---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------")
+            print(f'----Current Gen: {self.current_generation}, True Zero: {self._true_zero_gen}')
+            print(f'Generation completed in {elapsed_time:.2f} seconds.')
+            fittest = self.population.fittest_individual
+            print(f'Best fitness of gen: {fittest.fitness}, Max dist of gen: {fittest.farthest_x}')
+            num_wins = sum(individual.did_win for individual in self.population.individuals)
+            pop_size = len(self.population.individuals)
+            print(f'Wins: {num_wins}/{pop_size} (~{(float(num_wins)/pop_size*100):.2f}%)')
+            print("Stagnation Counter: ", self.stagnation_counter)
+            print("Just Applied Penalty (from prev gen): ", getattr(self, 'just_applied_penalty', False))
+
+        if self.config.Statistics.save_best_individual_from_generation:
+            folder = self.config.Statistics.save_best_individual_from_generation
+            best_ind_name = 'best_ind_gen{}'.format(self.current_generation - 1)
+            best_ind = self.population.fittest_individual
+            save_mario(folder, best_ind_name, best_ind)
+
+        if self.config.Statistics.save_population_stats:
+            fname = self.config.Statistics.save_population_stats
+            save_stats(self.population, fname, self.current_generation)
+
+        # Stagnation check
+        if len(self.fitness_history) >= 1:
+            previous_max_fitness = self.fitness_history[-1]
+            current_max_fitness = self.population.fittest_individual.fitness
+            if abs(current_max_fitness - previous_max_fitness) < 1e-6:
+                self.stagnation_counter += 1
+            else:
+                self.stagnation_counter = 0
+        else:
+            self.stagnation_counter = 0
+
+        penalty_applied = False
+        num_extinct = 0  # Track number of individuals removed in extinction
+        if self.stagnation_counter >= self.stagnation_threshold:
+            print(f"Found stagnation in fitness! Applying penalty...")
+            penalty_factor = random.uniform(0.5, 0.8)
+            penalty_value = random.uniform(1000,10000)
+            if args.debug:
+                print(f"Applying fixed penalty: factor={penalty_factor}, value={penalty_value}")
+            for individual in self.population.individuals:
+                old_fitness = individual._fitness
+                individual._fitness *= penalty_factor
+                individual._fitness -= penalty_value
+                if individual._fitness < 0:
+                    individual._fitness = 0
+                if args.debug:
+                    print(f"Individual fitness: {old_fitness:.1f} -> {individual._fitness:.1f}")
+
+            # Plateau detection for level 4-1
+            if self.config.Misc.level == "4-1":
+                max_dist = self.population.fittest_individual.farthest_x if self.population.individuals else 0
+                if 3250 <= max_dist <= 3350:
+                    print("Detected plateau at ~3300! Applying extra disruption...")
+                    penalty_value *= 2
+                    self.high_mutation_generations = 10
+
+            # Remove top-performing individuals
+            remove_percent = 0.1 # remove top 10%
+            pop_size = len(self.population.individuals)
+            num_to_remove = max(1, int(pop_size * remove_percent))
+            if args.debug:
+                print(f"Removing top {num_to_remove} individuals (top {remove_percent*100}%) after penalty")
+            # sorted_individuals = self.population.individuals
+            # sorted_individuals = sorted(self.population.individuals, key=lambda ind: ind._fitness, reverse=True)
+            # to_remove = sorted_individuals[:num_to_remove]
+            to_remove = random.sample(self.population.individuals, num_to_remove)
+            for ind in to_remove:
+                self.population.individuals.remove(ind)
+                if args.debug:
+                    print(f"Removed individual with fitness: {ind._fitness}")
+
+            new_pop_size = len(self.population.individuals)
+            if args.debug:
+                print(f"Population size after removal: {new_pop_size} (was {pop_size})")
+            if new_pop_size > 0:
+                print(f"New fittest individual fitness: {self.population.fittest_individual.fitness:.1f}")
+            else:
+                print("Warning: Population empty after removal - may cause issues")
+
+            # Extinction event
+            extinction_prob = 0.8  # Reduced probability for better control
+            if random.random() < extinction_prob:
+                print("Triggering extinction event!")
+                extinction_remove_percent = random.uniform(0.3, 0.7)
+                num_extinct = max(1, int(new_pop_size * extinction_remove_percent))
+                if args.debug:
+                    print(f"Extincting {num_extinct} random individuals ({extinction_remove_percent*100:.1f}%)")
+                
+                random.shuffle(self.population.individuals)
+                self.population.individuals = self.population.individuals[num_extinct:]
+                new_pop_size = len(self.population.individuals)
+                if args.debug:
+                    print(f"Population size after extinction: {new_pop_size}")
+
+            self.stagnation_counter = 0
+            penalty_applied = True
+            if not hasattr(self, 'high_mutation_generations'):
+                self.high_mutation_generations = 5
+
+        # Store current max fitness
+        current_max_fitness = self.population.fittest_individual.fitness if self.population.individuals else 0
+        self.fitness_history.append(current_max_fitness)
+
+        if args.debug:
+            print(f"Fitness history (last 3): {self.fitness_history[-3:]}")
+
+        if penalty_applied:
+            self.just_applied_penalty = True
+        elif len(self.fitness_history) >= 2 and abs(self.fitness_history[-1] - self.fitness_history[-2]) > 1e-6:
+            self.just_applied_penalty = False
+
+        # Mutation rate and scale
+        mutation_rate = self.config.Mutation.mutation_rate
+        scale = self.config.Mutation.gaussian_mutation_scale
+
+        if self.config.Mutation.mutation_rate_type == 'dynamic':
+            mutation_schedule = {
+                0: 0.2,
+                150: 0.15,
+                200: 0.1,
+                300: 0.05,
+            }
+            for gen_threshold, rate in sorted(mutation_schedule.items(), reverse=True):
+                if self.current_generation >= gen_threshold:
+                    mutation_rate = rate
+                    break
+
+        if hasattr(self, 'high_mutation_generations') and self.high_mutation_generations > 0:
+            mutation_rate *= 10.0
+            self.high_mutation_generations -= 1
+            if args.debug:
+                print(f"Applying high mutation rate for {self.high_mutation_generations} more generations")
+        mutation_rate = min(mutation_rate, 0.5)
+
+        scale_schedule = {
+            0: 1.0,
+            150: 0.7,
+            250: 0.5,
+            350: 0.3
+        }
+        decayed_scale = scale
+        for gen_threshold, scale_value in sorted(scale_schedule.items(), reverse=True):
+            if self.current_generation >= gen_threshold:
+                decayed_scale = scale_value
+                break
+
+        if args.debug:
+            print(f"Effective Mutation Rate: {mutation_rate}, Mutation Scale: {decayed_scale}")
+
+        # Selection
+        # self.population.individuals = roulette_wheel_selection(self.population, self.config.Selection.num_parents)
+        self.population.individuals = tournament_selection(self.population, self.config.Selection.num_parents, tournament_size=20)
+        random.shuffle(self.population.individuals)
+
+        next_pop = []
+
+        # Parents + offspring (plus strategy)
+        if self.config.Selection.selection_type == 'plus':
+            for individual in self.population.individuals:
+                individual.lifespan -= 1
+                if individual.lifespan > 0:
+                    m = Mario(
+                        individual.config,
+                        individual.network.params,
+                        individual.hidden_layer_architecture,
+                        individual.hidden_activation,
+                        individual.output_activation,
+                        individual.lifespan
+                    )
+                    if args.debug:
+                        m.name = f'{individual.name}_life{individual.lifespan}'
+                        m.debug = True
+                    next_pop.append(m)
+
+        # Calculate target offspring size, accounting for extinct individuals
+        target_offspring_size = self._next_gen_size - len(next_pop) - num_extinct
+        if num_extinct > 0:
+            if args.debug:
+                print(f"Adjusted target offspring size to {target_offspring_size} to account for {num_extinct} extinct individuals")
+
+        # Generate offspring
+        num_loaded = 0
+        while len(next_pop) < (self._next_gen_size - num_extinct):
+            if len(next_pop) + 2 > (self._next_gen_size - num_extinct):  # Change 1: Prevent overshooting
+            # Avoid adding a pair if it would overshoot
+                break
+            selection = self.config.Crossover.crossover_selection
+            if selection == 'tournament':
+                p1, p2 = tournament_selection(self.population, 2, self.config.Crossover.tournament_size)
+            elif selection == 'roulette':
+                p1, p2 = roulette_wheel_selection(self.population, 2)
+            else:
+                raise Exception(f'crossover_selection "{selection}" is not supported')
+
+            L = len(p1.network.layer_nodes)
+            c1_params = {}
+            c2_params = {}
+
+            for l in range(1, L):
+                p1_W_l = p1.network.params['W' + str(l)]
+                p2_W_l = p2.network.params['W' + str(l)]
+                p1_b_l = p1.network.params['b' + str(l)]
+                p2_b_l = p2.network.params['b' + str(l)]
+
+                c1_W_l, c2_W_l, c1_b_l, c2_b_l = self._crossover(p1_W_l, p2_W_l, p1_b_l, p2_b_l)
+
+                self._mutation(c1_W_l, c2_W_l, c1_b_l, c2_b_l, mutation_rate, decayed_scale)
+
+                c1_params['W' + str(l)] = np.clip(c1_W_l, -1, 1)
+                c2_params['W' + str(l)] = np.clip(c2_W_l, -1, 1)
+                c1_params['b' + str(l)] = np.clip(c1_b_l, -1, 1)
+                c2_params['b' + str(l)] = np.clip(c2_b_l, -1, 1)
+
+            c1 = Mario(self.config, c1_params, p1.hidden_layer_architecture, p1.hidden_activation, p1.output_activation, self.config.Selection.lifespan)
+            c2 = Mario(self.config, c2_params, p2.hidden_layer_architecture, p2.hidden_activation, p2.output_activation, self.config.Selection.lifespan)
+
+            if args.debug:
+                c1_name = f'm{num_loaded}_new'
+                c1.name = c1_name
+                c1.debug = True
+                num_loaded += 1
+                c2_name = f'm{num_loaded}_new'
+                c2.name = c2_name
+                c2.debug = True
+                num_loaded += 1
+
+            next_pop.extend([c1, c2])
+
+        # Inject random immigrants to replace extinct individuals
+        if num_extinct > 0:
+            if args.debug:
+                print(f"Injecting {num_extinct} random immigrants with jump bias to replace extinct individuals")
+            remaining_slots = self._next_gen_size - len(next_pop)
+            for _ in range(min(num_extinct, remaining_slots)):
+                random_params = {}
+                input_size = 80
+                hidden_sizes = [9]
+                output_size = 6
+                layer_nodes = [input_size] + hidden_sizes + [output_size]
+                L = len(layer_nodes) - 1
+
+                prev_size = input_size
+                for l in range(1, L + 1):
+                    layer_size = layer_nodes[l]
+                    random_params['W' + str(l)] = np.random.uniform(-1, 1, (layer_size, prev_size))
+                    random_params['b' + str(l)] = np.random.uniform(-1, 1, (layer_size, 1))
+                    prev_size = layer_size
+
+                jump_index = 4
+                bias_multiplier = 20
+                if args.debug:
+                    print(f"Applying jump bias (index={jump_index}, multiplier={bias_multiplier}) to immigrant {_ + 1}")
+
+                output_bias_key = 'b' + str(L)
+                random_params[output_bias_key][jump_index, 0] = np.abs(random_params[output_bias_key][jump_index, 0]) * bias_multiplier
+                random_params[output_bias_key][jump_index, 0] = min(random_params[output_bias_key][jump_index, 0], 1)
+
+                output_weight_key = 'W' + str(L)
+                random_params[output_weight_key][jump_index, :] *= bias_multiplier
+                np.clip(random_params[output_weight_key], -1, 1, out=random_params[output_weight_key])
+
+                immigrant = Mario(
+                    self.config,
+                    random_params,
+                    hidden_sizes,
+                    self.config.NeuralNetwork.hidden_node_activation,
+                    self.config.NeuralNetwork.output_node_activation,
+                    self.config.Selection.lifespan
+                )
+                if args.debug:
+                    immigrant.name = f'immigrant_jumpbiased_{num_loaded}'
+                    immigrant.debug = True
+                    num_loaded += 1
+                next_pop.append(immigrant)
+
+        # Finalize next generation
+        if len(next_pop) != self._next_gen_size:
+            print(f"Warning: Population size ({len(next_pop)}) does not match target size ({self._next_gen_size})")
+        random.shuffle(next_pop)
+        self.population.individuals = next_pop
+
+
+        if args.debug and self.population.individuals:
+            avg_diversity = sum(-sum((count / ind.total_actions) * math.log2(count / ind.total_actions)
+                                for count in ind.action_counts.values() if count > 0) / math.log2(6)
+                            for ind in self.population.individuals if ind.total_actions > 0) / len(self.population.individuals)
+        print(f"Average normalized action diversity: {avg_diversity:.2f}")
+
+        print("**********************************************************************************************************************************************************************************")
+
+
+    def _crossover(self, parent1_weights: np.ndarray, parent2_weights: np.ndarray,
+                parent1_bias: np.ndarray, parent2_bias: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        eta = self.config.Crossover.sbx_eta
+
+        # SBX weights and bias
+        child1_weights, child2_weights = SBX(parent1_weights, parent2_weights, eta)
+        child1_bias, child2_bias =  SBX(parent1_bias, parent2_bias, eta)
+
+        return child1_weights, child2_weights, child1_bias, child2_bias
+
+    def _mutation(self, child1_weights: np.ndarray, child2_weights: np.ndarray,
+            child1_bias: np.ndarray, child2_bias: np.ndarray,
+            mutation_rate: float, scale: float) -> None:
+
+    #    ! the mutaion rate and decay rate realted function are on the next_generation funcion. They are there to make logging easier.
+        
+        # Mutate weights
+        gaussian_mutation(child1_weights, mutation_rate, scale=scale)
+        gaussian_mutation(child2_weights, mutation_rate, scale=scale)
+
+        # Mutate bias
+        gaussian_mutation(child1_bias, mutation_rate, scale=scale)
+        gaussian_mutation(child2_bias, mutation_rate, scale=scale)
+
+    def _increment_generation(self) -> None:
+        self.current_generation += 1
+        if not args.no_display:
+            txt = "<font color='red'>" + str(self.current_generation + 1) + '</font>'
+            self.info_window.generation.setText(txt)
+
         
 
 def parse_args():
@@ -865,3 +1072,6 @@ if __name__ == "__main__":
     app = QtWidgets.QApplication(sys.argv)
     window = MainWindow(config)
     sys.exit(app.exec_())
+
+
+# https://spankbang.com/cgffn/playlist/boom/

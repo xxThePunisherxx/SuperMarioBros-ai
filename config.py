@@ -58,6 +58,10 @@ _params = {
     'Misc': {
         'level': str,
         'allow_additional_time_for_flagpole': bool
+    },
+
+    'Fitness': {
+        'diversity_weight': float,
     }
 }
 

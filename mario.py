@@ -3,13 +3,13 @@ from typing import Tuple, Optional, Union, Set, Dict, Any, List
 import random
 import os
 import csv
+import math  # NEW: For entropy calculation
 
 from genetic_algorithm.individual import Individual
 from genetic_algorithm.population import Population
 from neural_network import FeedForwardNetwork, linear, sigmoid, tanh, relu, leaky_relu, ActivationFunction, get_activation_by_name
 from utils import SMB, StaticTileType, EnemyType
 from config import Config
-
 
 
 class Mario(Individual):
@@ -44,11 +44,10 @@ class Mario(Individual):
             num_inputs = self.viz_width * self.viz_height + self.viz_height
         else:
             num_inputs = self.viz_width * self.viz_height
-        # print(f'num inputs:{num_inputs}')
         
         self.inputs_as_array = np.zeros((num_inputs, 1))
         self.network_architecture = [num_inputs]                          # Input Nodes
-        self.network_architecture.extend(self.hidden_layer_architecture)  # Hidden Layer Ndoes
+        self.network_architecture.extend(self.hidden_layer_architecture)  # Hidden Layer Nodes
         self.network_architecture.append(6)                        # 6 Outputs ['u', 'd', 'l', 'r', 'a', 'b']
 
         self.network = FeedForwardNetwork(self.network_architecture,
@@ -65,16 +64,19 @@ class Mario(Individual):
         self.game_score = None
         self.did_win = False
         # This is mainly just to "see" Mario winning
-        self.allow_additional_time  = self.config.Misc.allow_additional_time_for_flagpole
+        self.allow_additional_time = self.config.Misc.allow_additional_time_for_flagpole
         self.additional_timesteps = 0
         self.max_additional_timesteps = int(60*2.5)
         self._printed = False
 
         # Keys correspond with             B, NULL, SELECT, START, U, D, L, R, A
         # index                            0  1     2       3      4  5  6  7  8
-        self.buttons_to_press = np.array( [0, 0,    0,      0,     0, 0, 0, 0, 0], np.int8)
+        self.buttons_to_press = np.array([0, 0,    0,      0,     0, 0, 0, 0, 0], np.int8)
         self.farthest_x = 0
 
+        # NEW: Initialize action counts for diversity tracking
+        self.action_counts = {i: 0 for i in range(6)}  # For U, D, L, R, A, B (indices 0-5)
+        self.total_actions = 0
 
     @property
     def fitness(self):
@@ -91,11 +93,42 @@ class Mario(Individual):
         pass
 
     def calculate_fitness(self):
+        # Existing fitness calculation
         frames = self._frames
         distance = self.x_dist
         score = self.game_score
-
         self._fitness = self.config.GeneticAlgorithm.fitness_func(frames, distance, score, self.did_win)
+
+        # NEW: Calculate action diversity (entropy)
+        diversity = 0.0
+        if self.total_actions > 0:
+            action_probs = [count / self.total_actions for count in self.action_counts.values()]
+            # Avoid log(0) by filtering out zero probabilities
+            action_probs = [p for p in action_probs if p > 0]
+            if action_probs:
+                diversity = -sum(p * math.log2(p) for p in action_probs)
+        
+        # Normalize diversity (max entropy is log2(6) ≈ 2.58 for 6 actions)
+        max_entropy = math.log2(6)
+        normalized_diversity = diversity / max_entropy if max_entropy > 0 else 0
+        
+        # Add diversity reward to fitness
+        diversity_weight = getattr(self.config, 'Fitness', None)
+        diversity_weight = diversity_weight.diversity_weight if diversity_weight else 100.0  # Fallback if not set
+
+        # TODO: adding diversity bonus
+        # self._fitness += diversity_weight * normalized_diversity
+        if self.farthest_x > 3000:  # Only apply diversity bonus if agent progresses significantly
+            self._fitness += diversity_weight * normalized_diversity ** random.uniform(0.5,2.5) # Add some noise to the diversity bonus to prevent stagnation at higher fintess after distance 2400, i am out of options trying anything at this point.!!!!!!!!!!!!!!!!!!!
+ 
+        # NEW: Debug output for diversity
+            if self.debug:
+                print(f"Mario {self.name or 'unnamed'}: Base Fitness={self._fitness - diversity_weight * normalized_diversity:.2f}, "
+                    f"Diversity={diversity:.2f}, Normalized Diversity={normalized_diversity:.2f}, "
+                    f"Total Fitness={self._fitness:.2f}")
+                print(f"Action counts: {self.action_counts}, Total actions: {self.total_actions}")
+
+        return self._fitness
 
     def set_input_as_array(self, ram, tiles) -> None:
         mario_row, mario_col = SMB.get_mario_row_col(ram)
@@ -181,12 +214,22 @@ class Mario(Individual):
         threshold = np.where(output > 0.5)[0]
         self.buttons_to_press.fill(0)  # Clear
 
+        # NEW: Track the action taken
+        action_idx = None
+        for b in threshold:
+            for key, mapped_idx in ouput_to_buttons_map.items():
+                if mapped_idx == b:
+                    action_idx = key
+                    self.action_counts[action_idx] += 1
+                    self.total_actions += 1
+                    break  # Assume one primary action per frame for simplicity
+
         # Set buttons
         for b in threshold:
             self.buttons_to_press[ouput_to_buttons_map[b]] = 1
 
         return True
-    
+
 def save_mario(population_folder: str, individual_name: str, mario: Mario) -> None:
     # Make population folder if it doesnt exist
     if not os.path.exists(population_folder):
@@ -246,7 +289,7 @@ def _calc_stats(data: List[Union[int, float]]) -> Tuple[float, float, float, flo
 
     return (mean, median, std, _min, _max)
 
-def save_stats(population: Population, fname: str):
+def save_stats(population: Population, fname: str, generation: int):
     directory = os.path.dirname(fname)
     if not os.path.exists(directory):
         os.makedirs(directory)
@@ -270,7 +313,7 @@ def save_stats(population: Population, fname: str):
 
     stats = ['mean', 'median', 'std', 'min', 'max']
 
-    header = [t[0] + '_' + s for t in trackers for s in stats]
+    header = ['generation'] + [t[0] + '_' + s for t in trackers for s in stats]
 
     with open(f, 'a') as csvfile:
         writer = csv.DictWriter(csvfile, fieldnames=header, delimiter=',')
@@ -279,9 +322,9 @@ def save_stats(population: Population, fname: str):
 
         row = {}
         # Create a row to insert into csv
+        row['generation'] = generation
         for tracker_name, tracker_object in trackers:
-            curr_stats = _calc_stats(tracker_object)
-            for curr_stat, stat_name in zip(curr_stats, stats):
+            for curr_stat, stat_name in zip(_calc_stats(tracker_object), stats):
                 entry_name = '{}_{}'.format(tracker_name, stat_name)
                 row[entry_name] = curr_stat
 
@@ -304,12 +347,12 @@ def load_stats(path_to_stats: str, normalize: Optional[bool] = False):
         trackers = set(ts[0] for ts in trackers_stats)
         stats_names = set(ts[1] for ts in trackers_stats)
         
-        for tracker, stat_name in trackers_stats:
-            if tracker not in data:
-                data[tracker] = {}
-            
-            if stat_name not in data[tracker]:
-                data[tracker][stat_name] = []
+        for tracker in trackers:
+            for stat_name in stats_names:
+                if tracker not in data:
+                    data[tracker] = {}
+                if stat_name not in data[tracker]:
+                    data[tracker][stat_name] = []
 
         for line in reader:
             for tracker in trackers:
